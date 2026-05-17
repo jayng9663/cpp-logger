@@ -1,4 +1,5 @@
 #pragma once
+#include <sstream>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
