@@ -33,6 +33,19 @@ class Logger {
 		LogLevel level() const { return minLevel_; }
 
 		/**
+		 * Append every log line to the given file (plain, no colours).
+		 * Pass nullptr/empty to disable. Returns false if the file
+		 * could not be opened.
+		 **/
+		bool setFile(const char* path) {
+			std::lock_guard<std::mutex> lock(mu_);
+			if (file_) { std::fclose(file_); file_ = nullptr; }
+			if (!path || !*path) return true;
+			file_ = std::fopen(path, "a");
+			return file_ != nullptr;
+		}
+
+		/**
 		 * Emit one log line to stderr.
 		 * @param lvl      Severity level.
 		 * @param file     Source file (__FILE__).
@@ -53,8 +66,6 @@ class Logger {
 			auto pos = sv.rfind("src/");
 			std::string_view shortFile = (pos != std::string_view::npos) ? sv.substr(pos) : sv;
 
-			bool color = isatty(fileno(stderr));
-
 			static constexpr const char* RESET     = "\033[0m";
 			static constexpr const char* DIM       = "\033[2m";
 			static constexpr const char* CLR_DEBUG = "\033[1;34m";
@@ -66,31 +77,39 @@ class Logger {
 			static constexpr const char* MSG_WARN  = "\033[33m";
 			static constexpr const char* MSG_ERR   = "\033[31m";
 
-			const char* lvlClr = "", *msgClr = "", *dim = "", *reset = "";
-			if (color) {
-				reset = RESET; dim = DIM;
-				switch (lvl) {
-					case LogLevel::DEBUG: lvlClr = CLR_DEBUG; msgClr = MSG_DEBUG; break;
-					case LogLevel::INFO:  lvlClr = CLR_INFO;  msgClr = MSG_INFO;  break;
-					case LogLevel::WARN:  lvlClr = CLR_WARN;  msgClr = MSG_WARN;  break;
-					case LogLevel::ERR:   lvlClr = CLR_ERR;   msgClr = MSG_ERR;   break;
+			// Emit one formatted line to a stream, optionally with ANSI colour.
+			auto emit = [&](std::FILE* out, bool color) {
+				const char* lvlClr = "", *msgClr = "", *dim = "", *reset = "";
+				if (color) {
+					reset = RESET; dim = DIM;
+					switch (lvl) {
+						case LogLevel::DEBUG: lvlClr = CLR_DEBUG; msgClr = MSG_DEBUG; break;
+						case LogLevel::INFO:  lvlClr = CLR_INFO;  msgClr = MSG_INFO;  break;
+						case LogLevel::WARN:  lvlClr = CLR_WARN;  msgClr = MSG_WARN;  break;
+						case LogLevel::ERR:   lvlClr = CLR_ERR;   msgClr = MSG_ERR;   break;
+					}
 				}
-			}
+				std::fprintf(out,
+						"%s[%04d-%02d-%02d %02d:%02d:%02d.%03lld]%s "
+						"%s[%-5s]%s %s%s:%d%s %s%s%s\n",
+						dim, tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday,
+						tm.tm_hour, tm.tm_min, tm.tm_sec, (long long)ms, reset,
+						lvlClr, levelStr(lvl), reset,
+						dim, shortFile.data(), line, reset,
+						msgClr, msg.c_str(), reset);
+			};
 
 			std::lock_guard<std::mutex> lock(mu_);
-			std::fprintf(stderr,
-					"%s[%04d-%02d-%02d %02d:%02d:%02d.%03lld]%s "
-					"%s[%-5s]%s %s%s:%d%s %s%s%s\n",
-					dim, tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday,
-					tm.tm_hour, tm.tm_min, tm.tm_sec, (long long)ms, reset,
-					lvlClr, levelStr(lvl), reset,
-					dim, shortFile.data(), line, reset,
-					msgClr, msg.c_str(), reset);
+			emit(stderr, isatty(fileno(stderr)));
+			if (file_) { emit(file_, false); std::fflush(file_); }
 		}
+
+		~Logger() { if (file_) std::fclose(file_); }
 
 	private:
 		Logger() = default;
 		LogLevel   minLevel_ = LogLevel::INFO;
+		std::FILE* file_     = nullptr;
 		std::mutex mu_;
 
 		static const char* levelStr(LogLevel l) {
